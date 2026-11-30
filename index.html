@@ -193,6 +193,13 @@ body.lock{position:fixed; left:0; right:0; width:100%}
 .xrow input{width:20px; height:20px}
 .send{width:100%; height:50px; margin-top:16px; border:0; border-radius:12px; background:#f5c400; color:#111; font-size:17px; font-weight:700}
 .send:disabled{opacity:.5}
+.del{width:100%; height:44px; margin-top:10px; border:1px solid var(--line); background:none; border-radius:12px; color:var(--err); font-size:15px}
+.del.confirm{background:var(--err); color:#fff; border-color:var(--err); font-weight:700}
+.daterow{display:flex; align-items:center; justify-content:space-between; margin-top:12px}
+.daterow span{font-size:12px; color:var(--mute)}
+#sheet input[type=date]{width:auto; height:38px; padding:0 10px; font-size:15px}
+.row[data-row]{cursor:pointer}
+.row[data-row]:active{background:var(--chip)}
 .err{color:var(--err); font-size:13px; min-height:18px; margin-top:8px}
 #toast{position:fixed; left:50%; bottom:calc(84px + env(safe-area-inset-bottom,0px)); transform:translateX(-50%); background:var(--ink); color:var(--card); padding:8px 16px; border-radius:999px; font-size:14px; z-index:40; opacity:0; pointer-events:none; transition:opacity .2s}
 #toast.show{opacity:1}
@@ -233,7 +240,7 @@ const METHOD_COLORS = {刷卡:"#4a8fd6",轉帳:"#7a6bd1",現金:"#e08a3c"};
 const PAGE = 40;
 
 let lastLoad=0;
-const BUILD="20261123-12";   // 每次改版會更新，用來讓已安裝的網頁App偵測新版
+const BUILD="20261124.01";   // 每次改版會更新，用來讓已安裝的網頁App偵測新版
 const st = {rows:[], month:null, type:"all", cat:null, q:"", noInv:false, shown:PAGE, tab:null, dayOpen:{}, pending:[]};
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -245,7 +252,7 @@ function mkRow(d,type,method,cat,amt,note,adv){
   return {d, key:`${d.getFullYear()}-${pad(d.getMonth()+1)}`, day:`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`,
     time:`${pad(d.getHours())}:${pad(d.getMinutes())}`, type, method, cat, amt, note, adv:!!adv};
 }
-// 伺服器回傳 [時間, 來源, 方式, 用途, 金額, 備註, 注記]；時間可能是毫秒數，或舊資料的文字
+// 伺服器回傳 [時間, 來源, 方式, 用途, 金額, 備註, 注記, 列號, 識別碼]；時間可能是毫秒數，或舊資料的文字
 function rowsFromApi(list){
   return list.map(r=>{
     let d;
@@ -257,7 +264,7 @@ function rowsFromApi(list){
       d=new Date(+m[1],+m[2]-1,+m[3],h,+m[6],+m[7]);
     }
     const amt=parseFloat(r[4]); if(isNaN(amt)||isNaN(d)) return null;
-    return mkRow(d,String(r[1]||"").trim(),String(r[2]||"").trim(),String(r[3]||"其它").trim(),amt,String(r[5]||"").trim(),String(r[6]||"").trim()==="代墊");
+    return Object.assign(mkRow(d,String(r[1]||"").trim(),String(r[2]||"").trim(),String(r[3]||"其它").trim(),amt,String(r[5]||"").trim(),String(r[6]||"").trim()==="代墊"),{row:+r[7]||0, id:String(r[8]||""), raw:r});
   }).filter(Boolean).sort((a,b)=>b.d-a.d);
 }
 
@@ -310,8 +317,8 @@ async function loadInner(quiet){
   $("#fab").style.display="";
   if(cached && !quiet) toast("連線失敗，顯示離線資料："+why.slice(0,40));
   const apiRows = rowsFromApi(list);
-  st.pending = st.pending.filter(p=>Date.now()-p.at<10*60e3 && !apiRows.some(r=>
-    r.type===p.type && r.cat===p.cat && r.method===p.method && r.amt===p.amt && r.note===p.note && Math.abs(r.d-p.d)<10*60e3));
+  const apiIds=new Set(apiRows.map(r=>r.id).filter(Boolean));
+  st.pending = st.pending.filter(p=> p.queued || (!apiIds.has(p.id) && Date.now()-p.at<30*60e3));
   st.rows = [...st.pending, ...apiRows].sort((a,b)=>b.d-a.d);
   const months=[...new Set(st.rows.map(r=>r.key))];
   if(!months.length){
@@ -324,6 +331,7 @@ async function loadInner(quiet){
   $("#upd").textContent = (cached?"離線資料　":"")+"更新 "+(u.getMonth()+1)+"/"+u.getDate()+" "+pad(u.getHours())+":"+pad(u.getMinutes());
   lastLoad=Date.now();
   const y=window.scrollY; render(); if(quiet) window.scrollTo(0,y);
+  flushQueue();
 }
 
 function render(){
@@ -418,7 +426,7 @@ function render(){
 
   <div class="pane" data-k="adv" ${st.tab==="adv"?"":"hidden"}>
     ${advAll.length?`<div class="xsum"><b style="color:var(--ink)">$${fmt(Math.abs(advBal))}</b><span>${Math.abs(advBal)<0.5?"已全數回款":(advBal>0?"代墊待回":"多收")}　墊出 $${fmt(advOut)}・已回 $${fmt(advIn)}</span></div>`+
-      advAll.map(r=>`<div class="row"><span class="dot" style="background:${col(r.cat)}"></span>
+      advAll.map(r=>`<div class="row"${r.row&&!r.pending?` data-row="${r.row}"`:""}><span class="dot" style="background:${col(r.cat)}"></span>
         <div class="t"><b>${esc(r.note||r.cat)}</b><small>${r.d.getFullYear()}/${r.d.getMonth()+1}/${r.d.getDate()} ${r.time}・${esc(r.cat)}・${esc(r.method)}</small></div>
         <div class="m ${r.type==="收入"?"pos":"neg"}">${r.type==="收入"?"+":""}$${fmt(r.amt)}</div></div>`).join(""):'<div class="empty">目前沒有代墊</div>'}
   </div>
@@ -464,9 +472,9 @@ function renderList(){
     const label = `${q?dt.getFullYear()+"/":""}${dt.getMonth()+1}/${dt.getDate()}（${wk[dt.getDay()]}）${g.day===today?" 今天":""}`;
     return `<details class="dayg" data-day="${g.day}" ${open?"open":""}>
       <summary class="day"><span class="l">${label}</span><span class="n2">${g.items.length?`${g.items.length} 筆${g.items.some(r=>!r.adv)?`　${net<0?"−":"+"}$${fmt(Math.abs(net))}`:"・代墊"}`:"尚無紀錄"}</span></summary>`+
-      (g.items.length? g.items.map(r=>`<div class="row">
+      (g.items.length? g.items.map(r=>`<div class="row"${r.row&&!r.pending?` data-row="${r.row}"`:""}>
         <span class="dot" style="background:${col(r.cat)}"></span>
-        <div class="t"><b>${esc(r.note||r.cat)}${r.adv?'<span class="x adv">代墊</span>':""}${r.pending?'<span class="x" style="color:var(--mute)">同步中</span>':""}</b><small>${r.time}・${esc(r.cat)}・${esc(r.method)}</small></div>
+        <div class="t"><b>${esc(r.note||r.cat)}${r.adv?'<span class="x adv">代墊</span>':""}${r.pending?`<span class="x">${r.queued?"待送出":"同步中"}</span>`:""}</b><small>${r.time}・${esc(r.cat)}・${esc(r.method)}</small></div>
         <div class="m ${r.type==="收入"?"pos":"neg"}">${r.type==="收入"?"+":""}$${fmt(r.amt)}</div></div>`).join("") : '<div class="todayhint">今天還沒有記帳</div>')+
       `</details>`;
   }).join("");
@@ -479,7 +487,7 @@ function bind(){
   document.querySelectorAll(".tabbar button").forEach(b=>b.onclick=()=>{st.tab=st.tab===b.dataset.tab?null:b.dataset.tab; render()});
   document.querySelectorAll(".cat").forEach(b=>b.onclick=()=>{st.cat=st.cat===b.dataset.cat?null:b.dataset.cat; st.shown=PAGE; render()});
   document.querySelectorAll(".tm").forEach(b=>b.onclick=()=>{st.month=b.dataset.m; st.cat=null; st.shown=PAGE; render()});
-  document.querySelectorAll(".seg button").forEach(b=>b.onclick=()=>{st.type=b.dataset.type; st.shown=PAGE; render()});
+  document.querySelectorAll("#app .seg button").forEach(b=>b.onclick=()=>{st.type=b.dataset.type; st.shown=PAGE; render()});
   const c=$("#clrcat"); if(c) c.onclick=()=>{st.cat=null; render()};
   $("#noinv").onchange=e=>{st.noInv=e.target.checked; render()};
   $("#q").oninput=e=>{st.q=e.target.value; st.shown=PAGE; renderList()};
@@ -514,33 +522,41 @@ async function checkVersion(){
 document.addEventListener("visibilitychange",async()=>{
   if(document.visibilityState!=="visible") return;
   if(await checkVersion()) return;
+  flushQueue();
   const busy = !$("#ov").hidden || (document.activeElement && document.activeElement.id==="q");
   if(!busy && Date.now()-lastLoad>30000) load(true);
 });
 $("#prev").onclick=()=>{const m=months(),i=m.indexOf(st.month); if(i<m.length-1){st.month=m[i+1]; st.cat=null; st.shown=PAGE; render()}};
 $("#next").onclick=()=>{const m=months(),i=m.indexOf(st.month); if(i>0){st.month=m[i-1]; st.cat=null; st.shown=PAGE; render()}};
 $("#reload").onclick=load;
-// ===== 記一筆 =====
-const f = {type:"支出", method:(()=>{try{return localStorage.getItem("ledger_method")}catch(e){return null}})()||"刷卡", cat:null, flag:false};
-function toast(t){const el=$("#toast"); el.textContent=t; el.classList.add("show"); setTimeout(()=>el.classList.remove("show"),2200)}
+// ===== 記一筆／修改 =====
+const f = {type:"支出", method:(()=>{try{return localStorage.getItem("ledger_method")}catch(e){return null}})()||"刷卡", cat:null, edit:null};
+function toast(t){const el=$("#toast"); el.textContent=t; el.classList.add("show"); setTimeout(()=>el.classList.remove("show"),2600)}
 function chips(id,list,cur,withDot){return `<div class="chips" id="${id}">`+list.map(v=>`<button type="button" data-v="${v}" class="${v===cur?"on":""}">${withDot?`<i style="background:${col(v)}"></i>`:""}${v}</button>`).join("")+"</div>"}
-function openSheet(){
-  f.cat=null; f.flag=false; f.type="支出";
+const ymd=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const uid=()=>(window.crypto&&crypto.randomUUID)?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2,10);
+
+function openSheet(row){
+  const ed=row||null; f.edit=ed;
+  f.type=ed?ed.type:"支出"; f.cat=ed?ed.cat:null; if(ed) f.method=ed.method;
   $("#sheet").innerHTML=`
-    <div class="sh-head"><b>記一筆</b><button type="button" id="shx" aria-label="關閉">×</button></div>
+    <div class="sh-head"><b>${ed?"修改這一筆":"記一筆"}</b><button type="button" id="shx" aria-label="關閉">×</button></div>
     <div class="seg" id="g-type">${["支出","收入"].map(v=>`<button type="button" data-v="${v}" class="${v===f.type?"on":""}">${v}</button>`).join("")}</div>
+    <div class="daterow"><span>日期</span><input type="date" id="f-date" value="${ymd(ed?ed.d:new Date())}"></div>
     <label class="l" for="f-amt">金額</label>
-    <input id="f-amt" type="number" inputmode="decimal" step="any" min="0" placeholder="0">
+    <input id="f-amt" type="number" inputmode="decimal" step="any" min="0" placeholder="0" value="${ed?ed.amt:""}">
     <label class="l">用途</label>${chips("g-cat",CATS,f.cat,true)}
     <label class="l">方式</label>${chips("g-method",METHODS,f.method,false)}
     <label class="l" for="f-note">備註</label>
-    <input id="f-note" type="text" placeholder="選填" autocomplete="off">
-    <label class="xrow"><input type="checkbox" id="f-x"> 代墊</label>
+    <input id="f-note" type="text" placeholder="選填" autocomplete="off" value="${ed?esc(ed.note):""}">
+    <label class="xrow"><input type="checkbox" id="f-x" ${ed&&ed.adv?"checked":""}> 代墊</label>
     <div class="err" id="err"></div>
-    <button type="button" class="send" id="send">送出</button>`;
+    <button type="button" class="send" id="send">${ed?"儲存修改":"送出"}</button>
+    ${ed?'<button type="button" class="del" id="del">刪除這筆</button>':""}`;
   const pick=(gid,key)=>$(gid).onclick=e=>{const b=e.target.closest("button"); if(!b)return; f[key]=b.dataset.v; $(gid).querySelectorAll("button").forEach(x=>x.classList.toggle("on",x===b))};
   pick("#g-type","type"); pick("#g-cat","cat"); pick("#g-method","method");
   $("#shx").onclick=closeSheet; $("#send").onclick=send;
+  if(ed) $("#del").onclick=delRow;
   lockScroll(true);
   $("#ov").hidden=false;
 }
@@ -551,28 +567,98 @@ function lockScroll(on){
   else { if(!b.classList.contains("lock"))return; b.classList.remove("lock"); document.documentElement.classList.remove("lock"); b.style.top=""; window.scrollTo(0,lockY); }
 }
 function closeSheet(){$("#ov").hidden=true; lockScroll(false)}
+function authFail(){ closeSheet(); try{localStorage.removeItem("ledger_token")}catch(e){}; showLock("密碼錯誤或已失效，請重新輸入") }
+
+// ---- 暫存佇列（沒網路時先存在這支裝置，連線後自動補送）----
+const QKEY="ledger_queue";
+const getQ=()=>{try{return JSON.parse(localStorage.getItem(QKEY)||"[]")}catch(e){return []}};
+const setQ=q=>{try{localStorage.setItem(QKEY,JSON.stringify(q))}catch(e){}};
+function rowFromPayload(id,p,queued){
+  return Object.assign(mkRow(new Date(p.ts),p.type,p.method,p.cat,p.amt,p.note,p.flag),{id,pending:true,queued,at:Date.now()});
+}
+let flushing=false;
+async function flushQueue(){
+  if(flushing||!getToken()) return;
+  let q=getQ(); if(!q.length) return;
+  flushing=true; let sent=false;
+  try{
+    while(q.length){
+      const it=q[0]; let j;
+      try{ j=await api({action:"add",id:it.id,...it.payload}) }catch(e){ break }       // 仍然沒網路：保留，稍後再試
+      if(j.ok){ q.shift(); setQ(q); sent=true; const p=st.pending.find(x=>x.id===it.id); if(p){p.queued=false; p.at=Date.now()} }
+      else if(j.error==="auth"){ authFail(); break }
+      else{ q.shift(); setQ(q); st.pending=st.pending.filter(x=>x.id!==it.id); toast("有一筆暫存資料被拒絕："+(j.error||"未知原因")); sent=true }
+    }
+  } finally { flushing=false }
+  if(sent) load(true);
+}
+
 async function send(){
   const amt=parseFloat($("#f-amt").value), note=$("#f-note").value.trim(), adv=$("#f-x").checked, err=$("#err");
+  const dstr=$("#f-date").value||ymd(new Date());
   if(!(amt>0)){err.textContent="請輸入金額"; return}
   if(!f.cat){err.textContent="請選擇用途"; return}
-  err.textContent=""; const btn=$("#send"); btn.disabled=true; btn.textContent="送出中…";
-  let j;
-  try{
-    j=await api({action:"add",type:f.type,method:f.method,cat:f.cat,amt,note,flag:adv});
-  }catch(e){
-    btn.disabled=false; btn.textContent="送出"; err.textContent="送出失敗，請確認網路後再試"; return;
+  err.textContent=""; const btn=$("#send"); btn.disabled=true; btn.textContent=f.edit?"儲存中…":"送出中…";
+  const reset=()=>{btn.disabled=false; btn.textContent=f.edit?"儲存修改":"送出"};
+  const [yy,mm,dd]=dstr.split("-").map(Number);
+
+  // —— 修改既有的一筆 ——
+  if(f.edit){
+    const r=f.edit, body={action:"update",row:r.row,expect:{ts:r.raw[0],amt:r.raw[4],note:r.raw[5]},type:f.type,method:f.method,cat:f.cat,amt,note,flag:adv};
+    if(dstr!==ymd(r.d)) body.newTs=new Date(yy,mm-1,dd,r.d.getHours(),r.d.getMinutes(),r.d.getSeconds()).getTime();
+    let j; try{ j=await api(body) }catch(e){ reset(); err.textContent="修改需要連線，請確認網路後再試"; return }
+    if(!j.ok){
+      if(j.error==="auth"){ authFail(); return }
+      if(j.error==="changed"){ closeSheet(); toast("這筆資料已被更動，已重新載入"); load(true); return }
+      reset(); err.textContent="修改失敗："+(j.error||"未知錯誤"); return;
+    }
+    closeSheet(); await load(true); toast("已更新"); return;
   }
-  if(!j.ok){
-    if(j.error==="auth"){ closeSheet(); try{localStorage.removeItem("ledger_token")}catch(e){}; showLock("密碼錯誤或已失效，請重新輸入"); return }
-    btn.disabled=false; btn.textContent="送出"; err.textContent="送出失敗："+(j.error||"未知錯誤"); return;
-  }
+
+  // —— 新增一筆 ——
+  const now=new Date(), today=ymd(now);
+  const ts = dstr===today ? now.getTime() : new Date(yy,mm-1,dd,now.getHours(),now.getMinutes(),now.getSeconds()).getTime();
+  const id=uid(), payload={ts,type:f.type,method:f.method,cat:f.cat,amt,note,flag:adv};
   try{localStorage.setItem("ledger_method",f.method)}catch(e){}
-  const row=Object.assign(mkRow(new Date(),f.type,f.method,f.cat,amt,note,adv),{pending:true,at:Date.now()});
+  let j=null, failed=false;
+  try{ j=await api({action:"add",id,...payload}) }catch(e){ failed=true }
+  if(!failed && !j.ok){
+    if(j.error==="auth"){ authFail(); return }
+    reset(); err.textContent="送出失敗："+(j.error||"未知錯誤"); return;
+  }
+  const row=rowFromPayload(id,payload,failed);
+  if(failed){ const q=getQ(); q.push({id,payload,at:Date.now()}); setQ(q) }
   st.pending.unshift(row); st.rows=[row,...st.rows];
   st.month=row.key; st.cat=null; st.q=""; st.type="all";
-  closeSheet(); render(); toast("已送出");
-  setTimeout(()=>load(true),6000); setTimeout(()=>load(true),20000);
+  closeSheet(); render();
+  if(failed) toast("已暫存，連線後會自動送出");
+  else { toast("已送出"); load(true) }
 }
+
+// ---- 刪除（兩段式確認）----
+let delTimer=null;
+async function delRow(){
+  const b=$("#del"), r=f.edit;
+  if(!b.classList.contains("confirm")){
+    b.classList.add("confirm"); b.textContent="再按一次確認刪除";
+    clearTimeout(delTimer); delTimer=setTimeout(()=>{ if($("#del")){ $("#del").classList.remove("confirm"); $("#del").textContent="刪除這筆" } },3500);
+    return;
+  }
+  clearTimeout(delTimer); b.disabled=true; b.textContent="刪除中…";
+  let j; try{ j=await api({action:"delete",row:r.row,expect:{ts:r.raw[0],amt:r.raw[4],note:r.raw[5]}}) }catch(e){ b.disabled=false; b.classList.remove("confirm"); b.textContent="刪除這筆"; $("#err").textContent="刪除需要連線，請確認網路後再試"; return }
+  if(!j.ok){
+    if(j.error==="auth"){ authFail(); return }
+    if(j.error==="changed"){ closeSheet(); toast("這筆資料已被更動，已重新載入"); load(true); return }
+    b.disabled=false; b.classList.remove("confirm"); b.textContent="刪除這筆"; $("#err").textContent="刪除失敗："+(j.error||"未知錯誤"); return;
+  }
+  closeSheet(); await load(true); toast("已刪除");
+}
+// 點明細的一筆 → 修改
+document.addEventListener("click",e=>{
+  const el=e.target.closest(".row[data-row]"); if(!el||!$("#ov").hidden) return;
+  const r=st.rows.find(x=>x.row===+el.dataset.row && !x.pending);
+  if(r&&r.raw) openSheet(r);
+});
 // iOS 會無視 overflow:hidden，改用 touchmove 攔截，確保背景不會被帶動
 (function(){
   const ov=$("#ov"), sheet=$("#sheet"); let y0=0;
@@ -586,9 +672,13 @@ async function send(){
     if((atTop&&dy>0)||(atBottom&&dy<0)) e.preventDefault();               // 面板捲到頭尾：不要傳給背景
   },{passive:false,capture:true});
 })();
-$("#fab").onclick=openSheet;
+$("#fab").onclick=()=>openSheet();
 $("#ov").onclick=e=>{if(e.target.id==="ov")closeSheet()};
 
+// 還原上次沒送出的暫存，並在連線恢復、回到 App 時嘗試補送
+st.pending=getQ().map(it=>rowFromPayload(it.id,it.payload,true));
+window.addEventListener("online",flushQueue);
+setInterval(()=>{ if(getQ().length) flushQueue() },30000);
 load();
 checkVersion();
 </script>
